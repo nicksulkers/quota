@@ -25,7 +25,7 @@ export interface Pace {
 }
 
 export interface AccountUsage {
-  provider: "claude" | "codex" | "cursor";
+  provider: "claude" | "codex" | "cursor" | "antigravity";
   /** Display name, e.g. "Claude · Work". */
   name: string;
   plan?: string;
@@ -48,4 +48,5 @@ export interface Config {
   claude?: ClaudeAccountConfig[] | false;
   codex?: { label?: string } | false;
   cursor?: { label?: string } | false;
+  antigravity?: { label?: string } | false;
 }
