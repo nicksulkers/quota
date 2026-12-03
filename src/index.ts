@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util";
 import { CONFIG_PATH, loadConfig } from "./config";
+import { fetchAntigravity } from "./providers/antigravity";
 import { fetchClaude } from "./providers/claude";
 import { fetchCodex } from "./providers/codex";
 import { fetchCursor } from "./providers/cursor";
@@ -10,12 +11,12 @@ import type { AccountUsage } from "./types";
 
 const VERSION = "0.1.0";
 
-const HELP = `quota ${VERSION} - usage and limits for your Claude, Codex and Cursor subscriptions
+const HELP = `quota ${VERSION} - usage and limits for your Claude, Codex, Cursor and Antigravity subscriptions
 
 Usage: quota [filter...] [options]
 
-Filters match a provider (claude, codex, cursor) or part of an account label,
-e.g. \`quota work\` or \`quota codex cursor\`.
+Filters match a provider (claude, codex, cursor, antigravity/agy) or part of an
+account label, e.g. \`quota work\` or \`quota codex agy\`.
 
 Options:
   --json        Print raw results as JSON
@@ -32,8 +33,9 @@ Config: ${CONFIG_PATH}
       { "label": "Work",     "configDir": "~/.claude" },
       { "label": "Personal", "configDir": "~/.claude_personal" }
     ],
-    "codex":  { "label": "Codex" },
-    "cursor": { "label": "Cursor" }
+    "codex":       { "label": "Codex" },
+    "cursor":      { "label": "Cursor" },
+    "antigravity": { "label": "Antigravity" }
   }
   Set a provider to false to skip it. Without "claude", every ~/.claude* dir
   that has a login is picked up automatically.`;
@@ -63,7 +65,7 @@ if (values.version) {
 const cfg = await loadConfig();
 const filters = positionals.map((p) => p.toLowerCase());
 
-type Job = { provider: string; label: string; run: () => Promise<AccountUsage> };
+type Job = { provider: string; aliases?: string[]; label: string; run: () => Promise<AccountUsage> };
 const jobs: Job[] = [];
 for (const acct of cfg.claude || []) {
   jobs.push({ provider: "claude", label: acct.label ?? acct.configDir, run: () => fetchClaude(acct) });
@@ -76,9 +78,13 @@ if (cfg.cursor !== false) {
   const label = cfg.cursor?.label ?? "Cursor";
   jobs.push({ provider: "cursor", label, run: () => fetchCursor(label) });
 }
+if (cfg.antigravity !== false) {
+  const label = cfg.antigravity?.label ?? "Antigravity";
+  jobs.push({ provider: "antigravity", aliases: ["agy"], label, run: () => fetchAntigravity(label) });
+}
 
 const selected = filters.length
-  ? jobs.filter((j) => filters.some((f) => j.provider === f || j.label.toLowerCase().includes(f)))
+  ? jobs.filter((j) => filters.some((f) => j.provider === f || j.aliases?.includes(f) || j.label.toLowerCase().includes(f)))
   : jobs;
 if (!selected.length) {
   console.error(`No accounts match: ${positionals.join(" ")}`);
