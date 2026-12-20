@@ -33,7 +33,10 @@ Config: ${CONFIG_PATH}
       { "label": "Work",     "configDir": "~/.claude" },
       { "label": "Personal", "configDir": "~/.claude_personal" }
     ],
-    "codex":       { "label": "Codex" },
+    "codex": [
+      { "label": "Work",     "configDir": "~/.codex_work" },
+      { "label": "Personal", "configDir": "~/.codex" }
+    ],
     "cursor":      { "label": "Cursor" },
     "antigravity": { "label": "Antigravity" }
   }
@@ -71,8 +74,11 @@ for (const acct of cfg.claude || []) {
   jobs.push({ provider: "claude", label: acct.label ?? acct.configDir, run: () => fetchClaude(acct) });
 }
 if (cfg.codex !== false) {
-  const label = cfg.codex?.label ?? "Codex";
-  jobs.push({ provider: "codex", label, run: () => fetchCodex(label) });
+  const accounts = Array.isArray(cfg.codex) ? cfg.codex : [cfg.codex ?? { label: "Codex" }];
+  for (const acct of accounts) {
+    const label = acct.label ?? acct.configDir ?? "Codex";
+    jobs.push({ provider: "codex", label, run: () => fetchCodex(acct) });
+  }
 }
 if (cfg.cursor !== false) {
   const label = cfg.cursor?.label ?? "Cursor";

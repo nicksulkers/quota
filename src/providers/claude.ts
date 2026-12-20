@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AccountUsage, ClaudeAccountConfig, Meter } from "../types";
 import { HOME, errorMessage, expandHome, money, run, titleCase } from "../util";
@@ -10,6 +13,14 @@ import { HOME, errorMessage, expandHome, money, run, titleCase } from "../util";
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const DEFAULT_DIR = join(HOME, ".claude");
+const CACHE_DIR = join(tmpdir(), "quota-claude-cache");
+const FRESH_CACHE_MS = 60_000;
+const MAX_STALE_CACHE_MS = 6 * 3_600_000;
+
+interface CachedUsage {
+  fetchedAt: number;
+  usage: UsageResponse;
+}
 
 interface OAuthCreds {
   accessToken?: string;
@@ -127,6 +138,64 @@ function meters(u: UsageResponse): Meter[] {
 
 const amount = (m: Money) => money(m.amount_minor / 10 ** m.exponent, m.currency);
 
+function cachePath(dir: string): string {
+  const hash = createHash("sha256").update(resolve(dir)).digest("hex").slice(0, 16);
+  return join(CACHE_DIR, `${hash}.json`);
+}
+
+async function readCache(dir: string): Promise<CachedUsage | undefined> {
+  try {
+    const file = Bun.file(cachePath(dir));
+    if (!(await file.exists())) return undefined;
+    const parsed = (await file.json()) as Partial<CachedUsage>;
+    if (typeof parsed.fetchedAt !== "number" || !parsed.usage) return undefined;
+    return { fetchedAt: parsed.fetchedAt, usage: parsed.usage };
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeCache(dir: string, usage: UsageResponse): Promise<void> {
+  try {
+    await mkdir(CACHE_DIR, { recursive: true });
+    await Bun.write(cachePath(dir), JSON.stringify({ fetchedAt: Date.now(), usage }));
+  } catch {
+    // Cache is best-effort only.
+  }
+}
+
+function anyWindowResetSince(usage: UsageResponse, fetchedAt: number, now: number): boolean {
+  const timestamps: (string | null | undefined)[] = usage.limits?.length
+    ? usage.limits.map((l) => l.resets_at)
+    : [usage.five_hour?.resets_at, usage.seven_day?.resets_at, usage.seven_day_opus?.resets_at, usage.seven_day_sonnet?.resets_at];
+  return timestamps.some((ts) => {
+    if (!ts) return false;
+    const t = Date.parse(ts);
+    return Number.isFinite(t) && t > fetchedAt && t <= now;
+  });
+}
+
+function formatAge(ms: number): string {
+  const secs = Math.max(1, Math.round(ms / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? `${h}h ${m}m` : `${h}h`;
+}
+
+function applyUsage(result: AccountUsage, usage: UsageResponse) {
+  result.meters = meters(usage);
+
+  const s = usage.spend;
+  if (s?.used && s.limit) {
+    const text = `${amount(s.used)} / ${amount(s.limit)}`;
+    if (s.enabled) result.meters.push({ label: "Extra usage", percent: s.percent ?? null, detail: text });
+    else result.notes.push(`Extra usage off${s.disabled_reason ? ` (${s.disabled_reason.replace(/_/g, " ")})` : ""}: ${text}`);
+  }
+}
+
 export async function fetchClaude(acct: ClaudeAccountConfig): Promise<AccountUsage> {
   const dir = expandHome(acct.configDir);
   const result: AccountUsage = {
@@ -137,7 +206,11 @@ export async function fetchClaude(acct: ClaudeAccountConfig): Promise<AccountUsa
     source: "claude auth status + OAuth usage API",
   };
 
-  const [creds, status] = await Promise.all([readCreds(dir).catch(() => undefined), authStatus(dir)]);
+  const [creds, status, cached] = await Promise.all([
+    readCreds(dir).catch(() => undefined),
+    authStatus(dir),
+    readCache(dir),
+  ]);
   result.plan = planName(status?.subscriptionType ?? creds?.subscriptionType, creds?.rateLimitTier);
   result.email = status?.email;
 
@@ -150,6 +223,13 @@ export async function fetchClaude(acct: ClaudeAccountConfig): Promise<AccountUsa
     return result;
   }
 
+  const now = Date.now();
+  if (cached && now - cached.fetchedAt < FRESH_CACHE_MS && !anyWindowResetSince(cached.usage, cached.fetchedAt, now)) {
+    applyUsage(result, cached.usage);
+    result.source = `claude auth status + OAuth usage API (cached ${formatAge(now - cached.fetchedAt)} ago)`;
+    return result;
+  }
+
   try {
     const res = await fetch(USAGE_URL, {
       headers: { Authorization: `Bearer ${creds.accessToken}`, "anthropic-beta": "oauth-2025-04-20" },
@@ -159,16 +239,21 @@ export async function fetchClaude(acct: ClaudeAccountConfig): Promise<AccountUsa
       result.error = "Token rejected. Start `claude` with this account once to refresh it.";
       return result;
     }
+    if (res.status === 429) {
+      if (cached && now - cached.fetchedAt < MAX_STALE_CACHE_MS) {
+        const age = formatAge(now - cached.fetchedAt);
+        applyUsage(result, cached.usage);
+        result.notes.push(`Usage API rate-limited (HTTP 429); showing cached data from ${age} ago`);
+        result.source = `claude auth status + OAuth usage API (cached ${age} ago after HTTP 429)`;
+        return result;
+      }
+      result.error = "Rate-limited by Anthropic's usage endpoint (HTTP 429). Try again in a minute.";
+      return result;
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const usage = (await res.json()) as UsageResponse;
-    result.meters = meters(usage);
-
-    const s = usage.spend;
-    if (s?.used && s.limit) {
-      const text = `${amount(s.used)} / ${amount(s.limit)}`;
-      if (s.enabled) result.meters.push({ label: "Extra usage", percent: s.percent ?? null, detail: text });
-      else result.notes.push(`Extra usage off${s.disabled_reason ? ` (${s.disabled_reason.replace(/_/g, " ")})` : ""}: ${text}`);
-    }
+    await writeCache(dir, usage);
+    applyUsage(result, usage);
   } catch (e) {
     result.error = errorMessage(e);
   }
