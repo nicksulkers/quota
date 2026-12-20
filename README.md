@@ -1,6 +1,6 @@
 # quota
 
-A small Bun CLI that shows how much of your AI coding subscriptions you've used: Claude (one or more accounts), Codex, Cursor and Antigravity. One command, one screen, reset times and pace included.
+A small Bun CLI that shows how much of your AI coding subscriptions you've used: Claude (one or more accounts), Codex (one or more accounts), Cursor and Antigravity. One command, one screen, reset times and pace included.
 
 ```
 Claude · Work  Team 5x · you@work.example
@@ -69,7 +69,7 @@ I wanted each provider's own CLI to be the source. That works for Codex and Anti
 
 | Provider | Source | Notes |
 |---|---|---|
-| Codex | `codex app-server`, calling `account/read` and `account/rateLimits/read` over stdio JSON-RPC | The official CLI protocol. Codex refreshes its own token, so quota never touches `~/.codex/auth.json`. |
+| Codex | `codex app-server`, calling `account/read` and `account/rateLimits/read` over stdio JSON-RPC | The official CLI protocol. Codex refreshes its own token, so quota never touches `~/.codex/auth.json`. Multiple accounts work via `CODEX_HOME` (`configDir`). |
 | Antigravity | `agy usage --json` | Official non-interactive CLI subcommand (added in `agy` 1.5.22). `agy` handles OS keyring auth and token refresh itself. |
 | Claude | `claude auth status --json` for plan and email. Limits come from `https://api.anthropic.com/api/oauth/usage`, called with the token in `<configDir>/.credentials.json`. | Claude Code has no non-interactive usage command. `claude -p "/usage"` gets sent to the model as a normal prompt and costs quota. The endpoint is the one the interactive `/usage` screen uses. |
 | Cursor | The Cursor editor's login, read from its `state.vscdb` SQLite file in read-only mode, then `https://cursor.com/api/usage-summary`. Without an editor login, the `agent` CLI's login (`%APPDATA%\cursor\auth.dpapi` on Windows, decrypted with DPAPI; `~/.config/cursor/auth.json` on Linux), then `DashboardService` on `https://api2.cursor.sh`. | Neither the editor nor the `agent` CLI prints usage. `usage-summary` is the endpoint behind cursor.com/dashboard, and it rejects CLI tokens. The api2 endpoints are what the clients themselves call. |
@@ -158,13 +158,16 @@ Then create `~\.config\quota\config.json`:
     { "label": "Work", "configDir": "~/.claude" },
     { "label": "Personal", "configDir": "~/.claude_personal" }
   ],
-  "codex": { "label": "Codex" },
+  "codex": [
+    { "label": "Work", "configDir": "~/.codex_work" },
+    { "label": "Personal", "configDir": "~/.codex" }
+  ],
   "cursor": { "label": "Cursor" },
   "antigravity": { "label": "Antigravity" }
 }
 ```
 
-- `configDir` accepts `~`.
+- `configDir` accepts `~`. For `codex`, you can pass either a single object `{ "label": "Codex" }` (using the default `~/.codex`) or an array of `{ "label", "configDir" }` entries (each passed as `CODEX_HOME`).
 - Set a provider to `false` to skip it, for example `"cursor": false` on a machine without Cursor.
 - `"claude": false` turns Claude off entirely. Leaving the `claude` key out brings back auto-discovery.
 - Set `QUOTA_CONFIG` to use a config file somewhere else.
@@ -189,6 +192,7 @@ Every account should show at least one bar. If an account shows a red `✗` line
 | `Cursor rejected the session` | Open the Cursor editor or run `agent login` to refresh the login. |
 | `` `agy` CLI not found on PATH `` | Install Antigravity CLI (`agy`) or set `"antigravity": false`. |
 | `Not logged in. Run agy to sign in.` | Launch `agy` once and sign in. |
+| `Rate-limited by Anthropic's usage endpoint (HTTP 429)` | Anthropic enforces a strict per-account rate limit on `/api/oauth/usage` (shared with active Claude Code sessions). Wait a minute and retry; once a live fetch succeeds, `quota` caches it locally for 60s and falls back to the cached result on 429s. |
 | `HTTP 4xx/5xx` | The provider changed or broke its endpoint. Check `quota --json` and update the matching file in `src/providers/`. |
 
 ## macOS limitation

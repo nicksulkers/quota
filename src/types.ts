@@ -44,9 +44,15 @@ export interface ClaudeAccountConfig {
   configDir: string;
 }
 
+export interface CodexAccountConfig {
+  label?: string;
+  /** Codex home dir (`CODEX_HOME`); "~" is expanded. Omit for default `~/.codex`. */
+  configDir?: string;
+}
+
 export interface Config {
   claude?: ClaudeAccountConfig[] | false;
-  codex?: { label?: string } | false;
+  codex?: CodexAccountConfig | CodexAccountConfig[] | false;
   cursor?: { label?: string } | false;
   antigravity?: { label?: string } | false;
 }

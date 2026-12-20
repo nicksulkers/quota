@@ -1,5 +1,6 @@
-import type { AccountUsage, Meter } from "../types";
-import { errorMessage, titleCase, withTimeout } from "../util";
+import { resolve } from "node:path";
+import type { AccountUsage, CodexAccountConfig, Meter } from "../types";
+import { HOME, errorMessage, expandHome, titleCase, withTimeout } from "../util";
 
 /**
  * Reads limits from the Codex CLI itself: `codex app-server` speaks JSON-RPC
@@ -32,11 +33,14 @@ interface AccountResponse {
 const PLAN_NAMES: Record<string, string> = { prolite: "Pro Lite", plus: "Plus", pro: "Pro", free: "Free", team: "Team" };
 
 class AppServer {
-  private proc = Bun.spawn(["codex", "app-server"], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  private proc: ReturnType<typeof Bun.spawn<"pipe", "pipe", "ignore">>;
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
-  constructor() {
+  constructor(codexHome?: string) {
+    const env = { ...process.env };
+    if (codexHome) env.CODEX_HOME = resolve(codexHome);
+    this.proc = Bun.spawn(["codex", "app-server"], { env, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
     this.readLoop();
     this.proc.exited.then((code) => {
       for (const p of this.pending.values()) p.reject(new Error(`codex app-server exited (${code})`));
@@ -107,11 +111,19 @@ function snapshotMeters(s: RateLimitSnapshot): Meter[] {
     });
 }
 
-export async function fetchCodex(label = "Codex"): Promise<AccountUsage> {
-  const result: AccountUsage = { provider: "codex", name: label, meters: [], notes: [], source: "codex app-server" };
+function accountName(acct: CodexAccountConfig, dir?: string): string {
+  if (acct.label) return /^codex\b/i.test(acct.label) ? acct.label : `Codex · ${acct.label}`;
+  if (dir) return `Codex · ${dir.replace(HOME, "~")}`;
+  return "Codex";
+}
+
+export async function fetchCodex(acct: CodexAccountConfig = {}): Promise<AccountUsage> {
+  const dir = acct.configDir ? expandHome(acct.configDir) : undefined;
+  const source = dir ? `codex app-server (${dir.replace(HOME, "~")})` : "codex app-server";
+  const result: AccountUsage = { provider: "codex", name: accountName(acct, dir), meters: [], notes: [], source };
   let server: AppServer | undefined;
   try {
-    server = new AppServer();
+    server = new AppServer(dir);
     const s = server;
     await withTimeout(
       (async () => {
